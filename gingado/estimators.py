@@ -240,7 +240,7 @@ class MachineControl(BaseEstimator):
         self,
         X:np.ndarray, # Array-like pre-intervention data of shape (n_samples, n_control_entites)
         y:np.ndarray # Array-like pre-intervention data of shape (n_samples,)
-    )->[np.ndarray, np.ndarray]: # 2-d representation of the treated entity, controls, and the synthetic control # TODO - @Doug - This is not a valid type annotation. What is intended? The function also doesn't return anything.
+    ) -> None: # 2-d representation of the treated entity, controls, and the synthetic control # TODO - @Doug - This is not a valid type annotation. What is intended? The function also doesn't return anything.
         "Calculates the 2-d manifold learning distribution and locates the distance between target and control in this distribution"
         df_manifold_learning = pd.concat([
             pd.DataFrame(X), 

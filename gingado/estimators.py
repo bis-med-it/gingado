@@ -249,7 +249,8 @@ class MachineControl(BaseEstimator):
         ], axis=1)
         self.manifold_embed_ = self.manifold.fit_transform(X=df_manifold_learning.T)
         self.distances_ = squareform(pdist(self.manifold_embed_))[-1,:-1] # last position in the resulting array is the dist between actual and synth control
-        self.control_quality_test_ = np.percentile(self.distances_, self.distances_[-1])
+        # share (in %) of the controls whose embedding is closer to the target than the synthetic control
+        self.control_quality_test_ = 100 * np.mean(self.distances_[:-1] < self.distances_[-1])
 
     def fit(
         self,

@@ -138,7 +138,7 @@ class ggdBenchmark(BaseEstimator):
         if ensemble_method == 'object_default':
             ensemble_method = self.ensemble_method
         cand_params = self._read_candidate_params(list_candidates, ensemble_method=ensemble_method)
-        cand_grid = GridSearchCV(cand_pipeline, cand_params, cv=self.cv, verbose=self.verbose_grid).fit(X, y)
+        cand_grid = GridSearchCV(cand_pipeline, cand_params, scoring=self.scoring, cv=self.cv, verbose=self.verbose_grid).fit(X, y)
         
         self.model_comparison_ = cand_grid
 
@@ -198,9 +198,9 @@ class ggdBenchmark(BaseEstimator):
         return self.benchmark.decision_function(X)
 
     @available_if(_benchmark_has("score"))
-    def score(self, X):
+    def score(self, X, y=None, **score_params):
         "Note: only available if the benchmark implements this method."
-        return self.benchmark.score(X)
+        return self.benchmark.score(X, y, **score_params)
 
     @available_if(_benchmark_has("score_samples"))
     def score_samples(self, X):

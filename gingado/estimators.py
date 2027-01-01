@@ -151,17 +151,18 @@ class MachineControl(BaseEstimator):
         self.auto_document = auto_document
         self.random_state = random_state
 
-        if hasattr(self.cluster_alg, "random_state"):
-            self.cluster_alg.set_params(random_state=self.random_state)
-        if hasattr(self.estimator, "random_state"):
-            self.estimator.set_params(random_state=self.random_state)
-        if hasattr(self.manifold, "random_state"):
-            self.manifold.set_params(random_state=self.random_state)    
-
         self.pipeline = Pipeline([
             ('donor_pool', self.cluster_alg),
             ('estimator', self.estimator)
         ])
+
+    def _clone_component(self, component):
+        if component is None:
+            return None
+        result = clone(component)
+        if self.random_state is not None and hasattr(result, "random_state"):
+            result.set_params(random_state=self.random_state)
+        return result
 
     def document(
         self, 
@@ -176,11 +177,12 @@ class MachineControl(BaseEstimator):
         documenter = self.auto_document if documenter is None else documenter
         self.model_documentation = documenter()
         model_info = {}
-        model_info_cluster = list(read_attr(self.cluster_alg))
+        check_is_fitted(self, "machine_controls_")
+        model_info_cluster = list(read_attr(self.cluster_alg_))
         model_info['cluster'] = {k:v for i in model_info_cluster for k, v in i.items()}
-        model_info_estimator = list(read_attr(self.estimator))
+        model_info_estimator = list(read_attr(self.estimator_))
         model_info['estimator'] = {k:v for i in model_info_estimator for k, v in i.items()}
-        model_info_manifold = list(read_attr(self.manifold))
+        model_info_manifold = list(read_attr(self.manifold_))
         model_info['manifold'] = {k:v for i in model_info_manifold for k, v in i.items()}
         #self.model_documentation.read_model(self.benchmark)
         self.model_documentation.fill_model_info(model_info)
@@ -205,7 +207,7 @@ class MachineControl(BaseEstimator):
         self.placebo_score_pre_ = {}
         for entity in self.donor_pool_:
             X_pl, y_pl = self._create_placebo_df(X, y, entity)
-            self.placebo_models_[entity] = clone(self.estimator)
+            self.placebo_models_[entity] = clone(self.estimator_)
             self.placebo_models_[entity].fit(X_pl, y_pl)
             self.placebo_score_pre_[entity] = root_mean_squared_error(
                 y_true=y_pl, 
@@ -218,14 +220,14 @@ class MachineControl(BaseEstimator):
         y:pd.DataFrame|pd.Series # A pandas DataFrame or Series with pre-intervention data of shape (n_samples,)
     ): # 
         "Identifies which columns of `X` should be used as controls"
-        if self.cluster_alg is None:
+        if self.cluster_alg_ is None:
             self.donor_pool_ = X.columns
         else:
             Xy = pd.concat([X, y], axis=1)
-            self.cluster_alg.fit(Xy.T)
+            self.cluster_alg_.fit(Xy.T)
             idx_y = Xy.columns == y.name
             self.donor_pool_ = [
-                c for c in Xy.columns[self.cluster_alg.labels_ == self.cluster_alg.labels_[idx_y]]
+                c for c in Xy.columns[self.cluster_alg_.labels_ == self.cluster_alg_.labels_[idx_y]]
                 if c != y.name
             ]
 
@@ -247,7 +249,7 @@ class MachineControl(BaseEstimator):
             pd.DataFrame(self.machine_controls_),
             pd.DataFrame(y) # if actual data is last, it is easier to do the distance learning
         ], axis=1)
-        self.manifold_embed_ = self.manifold.fit_transform(X=df_manifold_learning.T)
+        self.manifold_embed_ = self.manifold_.fit_transform(X=df_manifold_learning.T)
         self.distances_ = squareform(pdist(self.manifold_embed_))[-1,:-1] # last position in the resulting array is the dist between actual and synth control
         self.control_quality_test_ = np.percentile(self.distances_, self.distances_[-1])
 
@@ -264,6 +266,14 @@ class MachineControl(BaseEstimator):
             y (pd.DataFrame | pd.Series): A pandas DataFrame or Series with pre-intervention data of shape (n_samples,).
         """
         
+        vars(self).pop("machine_controls_", None)
+        self.cluster_alg_ = self._clone_component(self.cluster_alg)
+        self.estimator_ = self._clone_component(self.estimator)
+        self.manifold_ = self._clone_component(self.manifold)
+        self.pipeline = Pipeline([
+            ('donor_pool', self.cluster_alg_),
+            ('estimator', self.estimator_)
+        ])
         self.target_name_ = y.columns if hasattr(y, "columns") else y.name
         self._select_controls(X=X, y=y)
         
@@ -272,9 +282,9 @@ class MachineControl(BaseEstimator):
 
         X_donor_pool, y = validate_data(self, X[self.donor_pool_], y)
         
-        self.estimator.fit(X=X_donor_pool, y=y)
+        self.estimator_.fit(X=X_donor_pool, y=y)
         
-        self.machine_controls_ = self.estimator.predict(X=X_donor_pool)
+        self.machine_controls_ = self.estimator_.predict(X=X_donor_pool)
 
         # for the comparison part, note we use everyone, not just the selected control entities
         # this allows us to use a more robust test of whether there are many out-of-cluster entity
@@ -295,10 +305,11 @@ class MachineControl(BaseEstimator):
             X (pd.DataFrame): A pandas DataFrame with complete time series (pre- and post-intervention) of shape (n_samples, n_control_entities).
             y (pd.DataFrame | pd.Series): A pandas DataFrame or Series with complete time series of shape (n_samples,).
         """
-        check_is_fitted(self.estimator)
+        check_is_fitted(self, "machine_controls_")
+        check_is_fitted(self.estimator_)
 
         X = X[self.donor_pool_]
-        self.pred_ = self.estimator.predict(X=X)
+        self.pred_ = self.estimator_.predict(X=validate_data(self, X, reset=False))
         self.diff_ = y - self.pred_
         
         self.pred_ = pd.DataFrame(self.pred_, index=X.index)

@@ -7,7 +7,6 @@ import pandas as pd
 from .utils import load_SDMX_data
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.utils.validation import check_is_fitted, validate_data
-from sklearn.feature_selection import VarianceThreshold
 
 __all__ = ['AugmentSDMX']
 
@@ -16,78 +15,124 @@ class AugmentSDMX(BaseEstimator, TransformerMixin):
     
     Attributes:
         sources (dict): A dictionary with sources as keys and dataflows as values.
-        variance_threshold (float | None): Variables with lower variance through time are removed if specified. Otherwise, all variables are kept.
+        variance_threshold (float | None): Keep series whose population variance exceeds this threshold on the aligned training rows, before filling remaining gaps.
         propagate_last_known_value (bool): Whether to propagate the last known non-NA value to following dates.
-        fillna (float | int): Value to use to fill missing data.
+        fillna (float | int | None): Fill remaining gaps after propagation. Set to None to keep them.
         verbose (bool): Whether to inform the user about the process progress.
     """
     
-    InputIndexMessage = "The dataset to be augmented must have a row index with the date/time information"
-    def _format_string(self):
-        return "%Y-%m-%d" if self.data_freq_ == 'D' else "%Y-%m" if self.data_freq_ == 'M' else "%Y"
-    
-    def _get_dates(self):
-        fstr = self._format_string()
-        return {
-            "startPeriod": min(self.index_).strftime(fstr),
-            "endPeriod": max(self.index_).strftime(fstr),
-        }
+    @staticmethod
+    def _frequency(index):
+        """Map calendar cadence to SDMX without confusing resolution with frequency."""
+        step = index.freq or index.inferred_freq
+        if step is not None:
+            step = pd.tseries.frequencies.to_offset(step)
+            offsets = pd.offsets
+            for code, types in (
+                ("A", (offsets.YearBegin, offsets.YearEnd)),
+                ("Q", (offsets.QuarterBegin, offsets.QuarterEnd)),
+                ("M", (offsets.MonthBegin, offsets.MonthEnd)),
+                ("W", (offsets.Week,)),
+                ("D", (offsets.Day, offsets.BusinessDay)),
+            ):
+                if isinstance(step, types) and abs(step.n) == 1:
+                    return code
+        # Financial series can skip holidays and still contain consecutive days.
+        if step is None and len(index) > 1:
+            gaps = np.diff(index.tz_localize(None).normalize().to_numpy(dtype='datetime64[ns]'))
+            if gaps.min() == np.timedelta64(1, 'D'):
+                return "D"
+        raise ValueError("Cannot infer a supported daily, weekly, monthly, quarterly or annual frequency")
 
-    def _transform(self, X, training=True):
-        df = load_SDMX_data(sources=self.sources, keys=self.keys_, params=self.params_, verbose=self.verbose)
-        if df is None:
-            return X
+    def _periods(self, index):
+        if index.tz is not None:
+            index = index.tz_localize(None)
+        return index.to_period({"A": "Y", "W": "W-SUN"}.get(self.data_freq_, self.data_freq_))
 
-        if training:
-            # test that the dataset `X` has the same dimension as the one
-            # used during training, which is an evidence they are the same
-            n_samples_in_transform, n_features_in_transform = X.shape
-            if n_samples_in_transform != self.n_samples_in_ or n_features_in_transform != self.n_features_in_:
-                raise ValueError("The `X` passed to the transform() method must be compatible with the `X` used by the fit() method.")
-            # during testing, we don't want the possibility of a different
-            # set of columns being retained by virtue of different dynamics
-            # in both datasets. For example, if a feature is included in the
-            # training but during the test dates the variable didn't move, it
-            # should not be subject to the test below so that it is still
-            # included in the fitted data.
-            self.features_stay_ = df.columns
-            self.features_removed_ = None
-            merge_df = True
-            if self.variance_threshold:
-                df_temp = df.dropna(axis=0, how='any')
-                feat_sel = VarianceThreshold(threshold=self.variance_threshold)
-                try:
-                    feat_sel.fit(df)
-                    self.features_stay_ = df.columns[feat_sel.get_support()]
-                    self.features_removed_ = df.columns[~feat_sel.get_support()]
-                    df = df.iloc[:, feat_sel.get_support()]
-                    df.columns = feat_sel.get_feature_names_out()
-                except ValueError as e:
-                    print("No columns added to original data because " + str(e).lower())
-                    merge_df = False
-            df.dropna(axis=0, how='all', inplace=True)
-            df.dropna(axis=1, how='all', inplace=True)  
-            if merge_df:
-                X = pd.merge(left=X, right=df, how='left', left_index=True, right_on='TIME_PERIOD')      
-        
-        if training is False: # if True, `X` would already have merged with `df` (or not if no added column)
-            X = pd.merge(left=X, right=df, how='left', left_index=True, right_on='TIME_PERIOD')
-        if 'TIME_PERIOD' in X.columns:
-            X.drop(columns='TIME_PERIOD', inplace=True)
+    def _get_dates(self, index):
+        def label(date):
+            if self.data_freq_ == "Q":
+                return f"{date.year}-Q{date.quarter}"
+            if self.data_freq_ == "W":
+                year, week, _ = date.isocalendar()
+                return f"{year}-W{week:02d}"
+            return date.strftime({"D": "%Y-%m-%d", "M": "%Y-%m", "A": "%Y"}[self.data_freq_])
+
+        return {"startPeriod": label(index.min()), "endPeriod": label(index.max())}
+
+    def _aligned_features(self, index):
+        periods = self._periods(index)
+        if not periods.is_unique:
+            raise ValueError("Expected at most one input row per reporting period")
+        self.params_ = self._get_dates(index)
+        remote = load_SDMX_data(
+            sources=self.sources, keys=self.keys_, params=self.params_, verbose=self.verbose
+        )
+        if remote is None or remote.empty:
+            if self.sources:
+                raise ValueError("Missing SDMX data for the requested window")
+            return pd.DataFrame(index=index)
+        if "TIME_PERIOD" in remote.columns:
+            remote = remote.set_index("TIME_PERIOD")
+        if not remote.columns.is_unique:
+            raise ValueError("Duplicate SDMX feature names")
+        remote = remote.set_axis(self._periods(remote.index))
+        if not remote.index.is_unique:
+            raise ValueError("Multiple SDMX rows match the same requested period")
+
+        # A rate can change on a day missing from the input calendar. Propagate
+        # before selecting the requested rows, without looking beyond this window.
+        remote = remote.sort_index().loc[periods[0]:periods[-1]]
         if self.propagate_last_known_value:
-            X.ffill(inplace=True)
-        if self.fillna is not None:
-            X.fillna(self.fillna)
-        if training:
-            X.index = self.index_
+            remote = remote.ffill().reindex(periods, method="ffill")
+        else:
+            remote = remote.reindex(periods)
+        return remote.set_axis(index)
+
+    def _prepare(self, X, *, fitting):
+        if isinstance(X, pd.Series):
+            X = X.to_frame()
+        if not isinstance(X, pd.DataFrame) or not isinstance(X.index, pd.DatetimeIndex):
+            raise ValueError("Expected a Series or DataFrame with a DatetimeIndex")
+        if X.index.hasnans or not X.index.is_monotonic_increasing or not X.index.is_unique:
+            raise ValueError("Expected unique dates in chronological order")
+        validate_data(self, X, reset=fitting)
         return X
+
+    def _fit(self, X):
+        vars(self).pop("features_stay_", None)
+        if self.variance_threshold is not None and self.variance_threshold < 0:
+            raise ValueError("variance_threshold must be non-negative")
+        X = self._prepare(X, fitting=True)
+        self.data_freq_ = self._frequency(X.index)
+        self.keys_ = {"FREQ": self.data_freq_}
+        self.index_ = X.index
+        self.n_samples_in_ = len(X)
+        remote = self._aligned_features(X.index)
+        keep = remote.notna().any()
+        if self.variance_threshold is not None:
+            keep &= remote.var(ddof=0) > self.variance_threshold
+        if len(X.columns.intersection(remote.columns[keep])):
+            raise ValueError("An SDMX feature has the same name as an input column")
+        self.features_removed_ = remote.columns[~keep]
+        self.features_stay_ = remote.columns[keep]
+        return X, remote
+
+    def _combine(self, X, remote):
+        missing = self.features_stay_.difference(remote.columns)
+        if len(missing):
+            raise ValueError(f"Missing SDMX features: {missing.tolist()}")
+        extra = remote.loc[:, self.features_stay_]
+        if self.fillna is not None:
+            extra = extra.fillna(self.fillna)
+        return pd.concat([X, extra], axis=1)
 
     def __init__(
         self,
         sources:dict={'BIS': 'WS_CBPOL'},
         variance_threshold:float|None=None,
         propagate_last_known_value:bool=True,
-        fillna:float|int = 0,
+        fillna:float|int|None = 0,
         verbose:bool=True
         ):
         self.sources = sources
@@ -103,6 +148,9 @@ class AugmentSDMX(BaseEstimator, TransformerMixin):
         ):
         """Fits the instance of AugmentSDMX to `X`, learning its time series frequency.
 
+        Fit requests training observations to fix feature names and order.
+        Use fit_transform to reuse that request when augmenting the training set.
+
         Args:
             X (pd.Series | pd.DataFrame): Data having an index of `datetime` type.
             y (None): `y` is kept as an argument for API consistency only.
@@ -110,19 +158,7 @@ class AugmentSDMX(BaseEstimator, TransformerMixin):
         Returns:
             AugmentSDMX: A fitted version of the same AugmentSDMX instance.
         """
-        try:
-            self.data_freq_ = X.index.to_series().diff().min().resolution_string
-        except AttributeError:
-            print(self.InputIndexMessage)
-            raise
-        self.index_ = X.index
-        self.keys_ = {'FREQ': self.data_freq_}
-        X = validate_data(self, X)
-
-        # this variable below is only included to test for consistency \
-        # if `fit` and `transform` are called separately with the same `X`
-        self.n_samples_in_ = X.shape[0]
-
+        self._fit(X)
         return self
 
     def transform(
@@ -130,29 +166,28 @@ class AugmentSDMX(BaseEstimator, TransformerMixin):
             X:pd.Series|pd.DataFrame,
             y:None=None,
             training:bool=False
-        ) -> np.ndarray:
+        ) -> pd.DataFrame:
         """Transforms input dataset `X` by adding the requested data using SDMX.
 
         Args:
             X (pd.Series | pd.DataFrame): Data having an index of `datetime` type.
             y (None): `y` is kept as an argument for API consistency only.
-            training (bool): `True` if `transform` is called during training, `False` (default) if called during testing.
+            training (bool): Require the original training dates when True. Feature selection is fixed during fit.
 
         Returns:
-            np.ndarray: `X` augmented with data from SDMX with the same number of samples but more columns.
+            pd.DataFrame: `X` augmented with data from SDMX with the same number of samples but more columns.
         """
-        check_is_fitted(self)
-        self.params_ = self._get_dates()
-        idx = X.index
-        transf_X = self._transform(X, training=training)
-        transf_X.index = idx
-        return transf_X
+        check_is_fitted(self, "features_stay_")
+        X = self._prepare(X, fitting=False)
+        if training and not X.index.equals(self.index_):
+            raise ValueError("Training dates differ from the input used during fit")
+        return self._combine(X, self._aligned_features(X.index))
 
     def fit_transform(
             self, 
             X:pd.Series|pd.DataFrame,
             y:None=None
-            ) -> np.ndarray:
+            ) -> pd.DataFrame:
         """Fit to data, then transform it.
 
         Args:
@@ -160,9 +195,8 @@ class AugmentSDMX(BaseEstimator, TransformerMixin):
             y (None): `y` is kept as an argument for API consistency only.
 
         Returns:
-            np.ndarray: `X` augmented with data from SDMX with the same number of samples but more columns.
+            pd.DataFrame: `X` augmented with data from SDMX with the same number of samples but more columns.
         """
         
-        self.fit(X)
-        self.params_ = self._get_dates()
-        return self.transform(X, training=True)
+        X, remote = self._fit(X)
+        return self._combine(X, remote)

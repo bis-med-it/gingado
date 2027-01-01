@@ -95,6 +95,41 @@ show_doc(AugmentSDMX.transform)
 show_doc(AugmentSDMX.fit_transform)
 ```
 
+## Choosing the reporting period
+
+`fit` identifies the calendar frequency. Each call to `transform` requests
+the dates of its own input. A rate for January can arrive as 1 January
+and still match a month-end observation on 31 January.
+
+```{python}
+import pandas as pd
+
+months = pd.date_range("2024-01-01", periods=3, freq="MS")
+observations = pd.DataFrame({"balance": [4, 5, 7]}, index=months)
+# An empty source list keeps this frequency check offline.
+assert AugmentSDMX(sources={}).fit(observations).keys_ == {"FREQ": "M"}
+```
+
+Use one row per calendar period, in chronological order. The supported
+frequencies are daily, ISO weekly, monthly, quarterly and annual. Irregular
+trading calendars need at least one pair of consecutive days. A period
+label says nothing about when a value was first published. For historical
+forecasting, account for release delays and revisions separately.
+
+When propagation is enabled, an update on a date absent from the input
+still reaches the next observation. Each request starts at the first period
+of its own window. There is no carry-over from an earlier window. Set
+`fillna=None` to preserve gaps, or supply a value to fill them after propagation.
+
+Use `fit_transform` on the training sample to select the additional columns.
+Subsequent calls to `transform` keep their order and ignore new series. If a
+selected series is missing, the transformer raises an error so the caller can
+investigate the source. Both training paths request data to learn the same feature set.
+A separate `fit` therefore needs access to the configured sources.
+The variance filter uses aligned training rows before any constant fill.
+If no configured source returns data, the transformer reports the failure
+instead of silently fitting a model without the requested features.
+
 ## Compatibility with `scikit-learn`
 
 As mentioned above, `gingado`'s transformers are built to be compatible with `scikit-learn`. The code below demonstrates this compatibility.

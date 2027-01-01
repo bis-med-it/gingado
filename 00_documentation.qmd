@@ -175,6 +175,81 @@ show_doc(ForecastCard)
 show_doc(ForecastCard.autofill_template, name="autofill_template", title_level=4)
 ```
 
+### When a prediction interval misses
+
+A point forecast cannot tell us how often a planning range will miss a
+cash need. Here the forecast for tomorrow's net cash flow is zero. We set
+the radius once, using ten earlier absolute errors, then evaluate the next
+five days without changing it. All amounts are synthetic, in millions.
+
+```{python}
+import pandas as pd
+from gingado.model_documentation import ForecastCard
+
+cash = pd.Series(
+    [1, -2, 1, 2, -3, 1, -2, 4, 5, 1, 0, -4, 2, 7, -6],
+    index=pd.date_range("2024-01-01", periods=15),
+)
+cutoff = pd.Timestamp("2024-01-11")
+calibration = cash.loc[cash.index < cutoff]
+evaluation = cash.loc[cash.index >= cutoff]
+target = 0.80
+radius = float(calibration.abs().quantile(target, interpolation="higher"))
+covered = evaluation.between(-radius, radius)
+measures = {
+    "target_coverage": target,
+    "covered": int(covered.sum()),
+    "observations": len(evaluation),
+    "observed_coverage": float(covered.mean()),
+    "width_millions": 2 * radius,
+    "misses_below": int((evaluation < -radius).sum()),
+    "misses_above": int((evaluation > radius).sum()),
+}
+assert calibration.index.max() < evaluation.index.min()
+assert radius == 4 and measures["covered"] == 3
+```
+
+A reader should be able to reconstruct the horizon, units, boundary and
+failure mode from the card. Use the existing fields to keep the measured
+result separate from the intended coverage.
+
+```{python}
+cash_card = ForecastCard(autofill=False)
+cash_card.fill_info({
+    "model_details": {
+        "variable": "Next-day net cash flow in millions",
+        "type": "Zero baseline with a symmetric empirical interval",
+    },
+    "data": {
+        "datasets": "Synthetic daily observations, 1–15 January 2024",
+        "cutoff_date": cutoff.date().isoformat(),
+    },
+    "metrics": {
+        "performance_measures": measures,
+        "estimation_approaches": (
+            "Higher empirical 80th percentile of ten absolute errors. "
+            "Test on the next five days. Count both endpoints as covered."
+        ),
+    },
+    "ethical_considerations": {
+        "risks_and_harms": "A missed outflow could leave payments unfunded.",
+    },
+    "caveats_recommendations": {
+        "caveats": "Five test days cannot establish future coverage.",
+        "recommendations": "Review both tails over longer and stressed periods.",
+    },
+})
+recorded = cash_card.show_json()["metrics"]
+assert recorded["performance_measures"] == measures
+recorded
+```
+
+The interval covers three of five days (60%). A flow of −4 counts as
+covered. The +7 inflow on 14 January and the −6 outflow on 15 January
+fall on opposite sides of the interval. Increasing the radius to 7 would
+cover both, but would raise the width from 8 to 14 million. Report width
+alongside coverage so readers can see this trade-off.
+
 # Basic functioning of model documentation
 
 After a Documenter object, such as `ModelCard` or `ForecastCard` is instanciated, the user can see the underlying template with the module `show_template`, as below:

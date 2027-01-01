@@ -259,3 +259,52 @@ Users that wish to use specific parameters should include the actual `Splitter` 
 * if the user wants more control over the fitting process of estimating the benchmark, they can create a class that subclasses from `ggdBenchmark` and either implements custom `fit`, `predict` and `score` methods, or also subclasses from [`scikit-learn`'s `BaseEstimator`](https://scikit-learn.org/stable/modules/generated/sklearn.base.BaseEstimator.html). 
   * In any case, if the user wants the benchmark to automatically detect if the data is a time series and also to document the model right after fitting, the `fit` method should call `self._fit` on the data. Otherwise, the user can simply implement any consistent logic in fit as the user sees fit (pun intended).
 
+## Who experiences the misses?
+
+Suppose a bank issues a central 80% prediction interval for next-day cash
+flows, in millions. In this synthetic example its overall coverage is
+exactly on target. Check whether that also holds for each portfolio.
+
+Use one row per forecast with finite `actual`, `lower` and `upper` values.
+The endpoints count as covered. The report gives each observation equal
+weight and rejects missing group labels to preserve the denominator.
+The coverage gap is observed coverage minus the nominal level.
+
+```{python}
+import pandas as pd
+from gingado.intervals import interval_report
+
+flows = pd.DataFrame({
+    "portfolio": ["A"] * 5 + ["B"] * 5,
+    "window": ["early"] * 3 + ["late"] * 2 + ["early"] * 3 + ["late"] * 2,
+    "actual": [0, 1, -1, 2, -2, 1, 0, 2, -4, 5],
+    "lower": -2,
+    "upper": 2,
+})
+pooled = interval_report(flows, nominal=0.80)
+portfolios = interval_report(flows, nominal=0.80, by="portfolio")
+assert pooled.iloc[0].coverage == 0.80
+assert portfolios.loc["B", "covered"] == 3
+portfolios
+```
+
+Portfolio A has five hits in five days. Portfolio B has three in five.
+Inspect when and in which direction the misses occur.
+
+```{python}
+windows = interval_report(flows, nominal=0.80, by=["portfolio", "window"])
+assert windows.loc[("B", "late"), "n"] == 2
+windows
+```
+
+Both misses fall in the last two observations of B. A gap of 40 percentage
+points in a sample this small warrants investigation. It cannot establish
+a persistent disparity or its cause. Compare like horizons, inspect who is
+missing and repeat on later, non-overlapping periods. Correlated days do
+not provide independent observations.
+
+The [interval score](https://doi.org/10.1198/016214506000001437) adds the
+width to the distance outside the interval multiplied by
+`2 / (1 - nominal)`. At 80% coverage, a miss of two costs an extra 20.
+Lower scores are better. Keep both tail counts because the practical costs
+of missing an outflow and an inflow may differ.

@@ -27,15 +27,14 @@ Unlike most scripts that concentrate the package imports at the beginning, this 
 
 First, we will use `gingado` to run a simple example with the following characteristics:
 
-* selected currency pairs will be downloaded from the European Central Bank (ECB) servers using the [SDMX](https://www.sdmx.org) protocol
+* selected currency pairs will be downloaded from the Bank for International Settlements (BIS) using the [SDMX](https://www.sdmx.org) protocol
     * these pairs will form our dependent variables in the models
 
-* using `gingado`, this series will be augmented with a time series on central bank policy rates and the interaction of rate changes and FX rate movements
+* using `gingado`, this series will be augmented with policy rates, changes in those rates and an indicator of systemic stress
 
-* the regressors (including the FX rates themselves) are lagged up to 10 lags using the `gingado` utility `Lag`
+* the regressors (including the FX rates themselves) are lagged by one to five observations using `Lag`
 
-* a different benchmark model is created for each of the FX rates, using a random forest
-    * `gingado` will automatically search for the best specification for each currency pair from a default list of hyperparameters
+* three models for USD/BRL returns are compared with a random walk without drift
 
 * throughout the example, `ModelCard` is used to document the models being trained
 
@@ -156,8 +155,7 @@ Because some data are missing, we will impute data for the missing dates, by sim
 
 ```{python}
 
-X.fillna(method='pad', inplace=True)
-X.fillna(value=0, inplace=True)
+X = X.ffill().fillna(0)
 ```
 
 Now is a good time to start the model documentation. For this, we can use the standard model card that already comes with `gingado`.
@@ -231,14 +229,17 @@ pd.Series({
 
 Our dataset is now complete. Before using it to train the models, we hold out the most recent data to serve as our testing dataset, so we can compare our models with real out-of-sample information.
 
-We can choose, say, 1st January 2022.
+We train on observations strictly before 1 January 2020 and evaluate on all later observations, including the cutoff date if it is present. Pandas label slices include both endpoints, so we use a single mask and its complement.
 
 ```{python}
 
 cutoff = '2020-01-01'
 
-X_train, X_test = X_lagged[:cutoff], X_lagged[cutoff:]
-y_train, y_test = y[:cutoff], y[cutoff:]
+assert X_lagged.index.equals(y.index)
+train = X_lagged.index < cutoff
+X_train, X_test = X_lagged.loc[train], X_lagged.loc[~train]
+y_train, y_test = y.loc[train], y.loc[~train]
+assert X_train.index.max() < X_test.index.min()
 ```
 
 ```{python}
@@ -340,9 +341,9 @@ class RandomWalkBenchmark(ggdBenchmark):
 
 Now that we have a benchmark, we can create candidate models that will try to beat it.
 
-In this simplified example, we will choose only two: a random forest, an AdaBoost regressor and a Lasso model. Their hyperparameters are not particularly important for the example, but of course they could be fine-tuned as well.
+In this simplified example, we compare a random forest, an AdaBoost regressor and a Lasso model. Their hyperparameters are not particularly important for the example, but of course they could be fine-tuned as well.
 
-In the language of @rossi2013exchange, the models below are one *"single-equation, lagged fundamental model"* for each currency.
+Following @rossi2013exchange, we use lagged observations to predict the next daily USD/BRL return. Each prediction uses the history available in the input up to the previous observation.
 
 ```{python}
 
@@ -353,8 +354,8 @@ from sklearn.linear_model import Lasso
 
 ```{python}
 
-forest = RandomForestRegressor(n_estimators=250, max_features='log2').fit(X_train, y_train['USDBRL'])
-adaboost = AdaBoostRegressor(n_estimators=150).fit(X_train, y_train['USDBRL'])
+forest = RandomForestRegressor(n_estimators=250, max_features='log2', random_state=42).fit(X_train, y_train['USDBRL'])
+adaboost = AdaBoostRegressor(n_estimators=150, random_state=42).fit(X_train, y_train['USDBRL'])
 lasso = Lasso(alpha=0.1).fit(X_train, y_train['USDBRL'])
 
 rw = RandomWalkBenchmark().fit(X_train, y_train['USDBRL'])

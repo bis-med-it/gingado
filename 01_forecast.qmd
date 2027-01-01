@@ -362,11 +362,11 @@ rw = RandomWalkBenchmark().fit(X_train, y_train['USDBRL'])
 
 We can now compare the model results, using the test dataset we held out previously.
 
-Note that we must pass the criterion against which we are comparing the forecasts.
+We use root mean squared error (RMSE), as specified in the model card. RMSE is in the same units as the daily returns. Since the random walk without drift predicts zero returns, its RMSE is the root mean square of the observed returns.
 
 ```{python}
 
-from sklearn.metrics import mean_squared_error
+from sklearn.metrics import root_mean_squared_error
 ```
 
 ```{python}
@@ -374,9 +374,12 @@ from sklearn.metrics import mean_squared_error
 results = rw.compare_fitted_candidates(
     X_test, y_test['USDBRL'],
     candidates=[forest, adaboost, lasso],
-    scoring_func=mean_squared_error)
+    scoring_func=root_mean_squared_error)
 
-pd.Series(results)
+expected_rmse = np.sqrt(np.mean(y_test['USDBRL'] ** 2))
+np.testing.assert_allclose(results[repr(rw.benchmark)], expected_rmse)
+
+pd.Series(results, name='Test RMSE')
 ```
 
 As mentioned above, benchmarks can facilitate the model documentation. In addition to the broader documentation that is already ongoing, each benchmark object create their own where they store model information. We can use that for the broader documentation.

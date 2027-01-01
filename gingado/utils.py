@@ -76,14 +76,7 @@ class Lag(BaseEstimator, TransformerMixin):
         Returns:
             self: A fitted version of the `Lag` instance.
         """  
-        self.index = None
-        if hasattr(X, "index"):
-            self.index = X.index
-        else:
-            if y is not None and hasattr(y, "index"):
-                self.index = y.index
-        X = validate_data(self, X)
-
+        validate_data(self, X)
         self.effective_lags_ = self.lags + self.jump
         return self
 
@@ -98,32 +91,25 @@ class Lag(BaseEstimator, TransformerMixin):
             X (np.ndarray): Array-like data of shape (n_samples, n_features).
             
         Returns:
-            A lagged version of `X`.
+            A DataFrame indexed by the current input window after warm-up.
         """
-        X_forlag = X
-        
-        X = validate_data(self, X)
-        check_is_fitted(self)
-        X_lags = []
-        X_colnames = list(self.feature_names_in_) if self.keep_contemporaneous_X else []
-        for lag in range(self.effective_lags_):
-            if lag < self.jump:
-                continue
-            lag_count = lag+1
-            lag_X = np.roll(X_forlag, lag_count, axis=0)
-            X_lags.append(lag_X)
-            if hasattr(self, "feature_names_in_"):
-                X_colnames = X_colnames + [col+"_lag_"+str(lag+1) for col in list(self.feature_names_in_)]
-        X = np.concatenate(X_lags, axis=1)
-        if self.keep_contemporaneous_X:
-            X = np.concatenate([X_forlag, X], axis=1)
-        X = X[self.effective_lags_:, :]
-        if hasattr(self, "index") and self.index is not None:
-            new_index = self.index[self.effective_lags_:]
-            X = pd.DataFrame(X, index=new_index, columns=X_colnames)
-        else:
-            X = pd.DataFrame(X)
-        return X
+        check_is_fitted(self, "effective_lags_")
+        index = X.index[self.effective_lags_:] if isinstance(X, pd.DataFrame) else None
+        values = validate_data(self, X, reset=False)
+        names = getattr(self, "feature_names_in_", None)
+        first = self.effective_lags_
+        blocks = [values[first:]] if self.keep_contemporaneous_X else []
+        columns = list(names) if self.keep_contemporaneous_X and names is not None else []
+
+        # Each block ends before the current observation. Never wrap the tail
+        # of a new window around to supply the history of its first rows.
+        for lag in range(self.jump + 1, first + 1):
+            blocks.append(values[first - lag:-lag])
+            if names is not None:
+                columns.extend(f"{name}_lag_{lag}" for name in names)
+
+        return pd.DataFrame(np.concatenate(blocks, axis=1), index=index, columns=columns or None)
+
 
 def list_SDMX_sources():
     """

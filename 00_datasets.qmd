@@ -95,6 +95,37 @@ speeches.head()
 ```
 
 
+### Which institution did the speaker represent?
+
+The CSV includes a description and an author. A conference host can
+appear in the same sentence as the speaker's employer. Review the role
+on the speech page and record the affiliation for that event only.
+
+Supply one row per reviewed speech with the exact archive URL, the
+institution and a link to the supporting record. Archive URLs may redirect,
+so the source link can differ from the key used for matching.
+
+```{python}
+import pandas as pd
+from gingado.datasets import with_speech_institutions
+
+page = "https://www.bis.org/review/r200108a.htm"
+reviews = pd.DataFrame([{
+    "url": page,
+    "institution": "European Central Bank",
+    "evidence_url": "https://www.bis.org/speeches/20200108-europes-role-global-financial-system",
+}])
+labelled = with_speech_institutions(speeches, reviews)
+assert labelled.index.equals(speeches.index)
+assert labelled.loc[labelled.url != page, "institution"].isna().all()
+labelled.loc[labelled.institution.notna(), ["author", "institution", "evidence_url"]]
+```
+
+The [speech record](https://www.bis.org/speeches/20200108-europes-role-global-financial-system) identifies
+the speaker as Vice-President of the European Central Bank. Unreviewed
+speeches remain missing, even for the same author. Keep multiple or
+disputed affiliations out of the lookup until they have been resolved.
+
 <!-- load_monpol_statements -->
 ```{python}
 #| output: asis

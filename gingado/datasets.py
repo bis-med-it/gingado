@@ -2,6 +2,7 @@ from __future__ import annotations  # Allows forward annotations in Python < 3.1
 
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pandas as pd
 import numpy as np
@@ -18,7 +19,7 @@ from gingado.settings import (
     MONPOL_STATEMENTS_CSV_BASE_FILENAME,
 )
 
-__all__ = ["load_BarroLee_1994", "make_causal_effect"]
+__all__ = ["load_BarroLee_1994", "make_causal_effect", "with_speech_institutions"]
 
 
 def load_BarroLee_1994(return_tuple: bool = True):
@@ -125,6 +126,57 @@ def load_CB_speeches(
 
     # Concat all dataframes into single dataframe and return
     return pd.concat(cb_speeches_dfs)
+
+
+def with_speech_institutions(
+    speeches: pd.DataFrame, reviews: pd.DataFrame
+) -> pd.DataFrame:
+    """Attach a reviewed affiliation to each speech by exact URL.
+
+    Args:
+        speeches: Output of load_CB_speeches with a url column.
+        reviews: One row per reviewed speech with non-empty url, institution
+            and evidence_url strings. Both URLs must be absolute HTTP(S) links
+            without credentials. Use the speaker's institution at the
+            time of the speech. Omit unresolved or ambiguous affiliations.
+
+    Returns:
+        A copy with nullable institution and evidence_url columns. The input
+        order and index are preserved, including repeated index labels.
+
+    Raises:
+        ValueError: If the lookup is ambiguous or would overwrite existing data.
+    """
+    fields = ("institution", "evidence_url")
+    if not speeches.columns.is_unique or not reviews.columns.is_unique:
+        raise ValueError("Speech and review column names must be unique")
+    if "url" not in speeches:
+        raise ValueError("The speech data must include url")
+    if any(field in speeches for field in fields):
+        raise ValueError("The speech data already contain review columns")
+    for field in ("url", *fields):
+        if field not in reviews or not all(
+            isinstance(value, str) and value.strip() for value in reviews[field]
+        ):
+            raise ValueError(f"Each review needs a non-empty {field}")
+    for field in ("url", "evidence_url"):
+        for value in reviews[field]:
+            link = urlsplit(value)
+            if (
+                link.scheme not in {"http", "https"}
+                or not link.hostname
+                or link.username is not None
+                or any(char.isspace() for char in value)
+            ):
+                raise ValueError(f"Expected an absolute HTTP(S) link without credentials in {field}")
+    if not reviews["url"].is_unique:
+        raise ValueError("Supply only one review per speech URL")
+
+    lookup = reviews.set_index("url")
+    result = speeches.copy()
+    for field in fields:
+        result[field] = result["url"].map(lookup[field]).astype("string")
+    return result
 
 
 def load_lr_tanzania_data(wide_format: bool = False) -> dict[str, pd.DataFrame]:

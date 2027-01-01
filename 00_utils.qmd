@@ -140,7 +140,17 @@ Below we confirm that the lagger removes the correct number of rows correspondin
 assert randomX.shape[0] - lags - jump == pipe.shape[0]
 ```
 
-And because `Lag` is a transformer, its parameters (`lags` and `jump`) can be calibrated using hyperparameter tuning to achieve the best performance for a model.
+Each call to `transform` uses the dates and history of its own input.
+The first `lags + jump` rows supply history. To predict from the first day
+of a new window, include that many earlier observations in the input.
+
+```{python}
+past = pd.DataFrame({"rate": [1, 2, 3]}, index=pd.date_range("2020", periods=3))
+recent = pd.DataFrame({"rate": [4, 5]}, index=pd.date_range("2021", periods=2))
+lagged = Lag().fit(past).transform(recent)
+assert lagged.index.equals(recent.index[1:])
+assert lagged["rate_lag_1"].tolist() == [4]
+```
 
 ## Support for data augmentation with SDMX
 

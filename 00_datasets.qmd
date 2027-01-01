@@ -241,6 +241,47 @@ If you use this data in your work, please cite @inflation_cycles. A BibTeX code 
 }
 ```
 
+## Exporting an evidence graph
+
+A speaker can represent different institutions over time. To keep each
+claim tied to its source, `speech_graph` links an institution to a single
+speech through a review. It keeps the author credit as text. The example
+uses two synthetic records by the same author and evidence for only one.
+
+```{python}
+import json
+import pandas as pd
+from gingado.speech_graph import speech_graph
+
+records = pd.DataFrame({
+    "url": ["https://example.org/1", "https://example.org/2"],
+    "title": ["First address", "Second address"],
+    "author": ["A. Speaker", "A. Speaker"],
+    "date": ["2020-01-03", "2021-01-04"],
+    "institution": ["Example Bank", None],
+    "evidence_url": ["https://example.org/source", None],
+})
+document = speech_graph(
+    records, institution_ids={"Example Bank": "https://example.org/bank"}
+)
+nodes = {node["@id"]: node for node in document["@graph"]}
+claim = nodes["https://example.org/1"]["review:affiliation"]
+assert claim["prov:wasDerivedFrom"]["@id"] == "https://example.org/source"
+assert "review:affiliation" not in nodes["https://example.org/2"]
+print(json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False))
+```
+
+Supply one row per speech URL and a stable web identifier for each
+institution. Provide both the institution and evidence URL or leave both
+missing. The date is the calendar date in the source record. It may differ
+from the delivery date.
+
+The [JSON-LD](https://www.w3.org/TR/json-ld11/) document uses an inline
+context and [PROV](https://www.w3.org/TR/prov-o/#wasDerivedFrom) for
+the evidence link. The `review` vocabulary is illustrative. The function
+omits speech bodies, makes no network requests and cannot assess the
+evidence. Check source terms before sharing any metadata.
+
 ## Simulated datasets
 
 :::{.callout-note}

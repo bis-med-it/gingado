@@ -247,6 +247,28 @@ show_doc(MachineControl.get_controls, name="get_controls", title_level=4)
 show_doc(MachineControl.document, name="document", title_level=4)
 ```
 
+#### Reusing a configuration
+
+Each fit clones the estimator, clustering algorithm and projection. You can
+reuse the same configuration for different countries without a later fit
+changing an earlier prediction. Inspect `estimator_`, `cluster_alg_` and
+`manifold_` after fitting. The unsuffixed attributes hold the original
+configuration. An explicit `random_state` on `MachineControl` takes
+precedence over the seeds on its components.
+
+```{python}
+from sklearn.decomposition import PCA
+from sklearn.linear_model import Ridge
+
+donors = pd.DataFrame({"a": [1, 2, 4, 3], "b": [3, 1, 2, 4]})
+target = pd.Series([2, 1, 3, 4], name="target")
+config = dict(cluster_alg=None, estimator=Ridge(), manifold=PCA(2), with_placebo=False)
+first = MachineControl(**config).fit(donors, target)
+before = first.predict(donors, target).copy()
+second = MachineControl(**config).fit(donors.assign(c=[0, 1, 2, 3]), target)
+pd.testing.assert_frame_equal(first.predict(donors, target), before)
+```
+
 #### Brief econometric description
 
 The goal of `MachineControl` is to estimate:

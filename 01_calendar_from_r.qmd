@@ -1,0 +1,113 @@
+---
+title: Calendar features from R
+description: Add daily calendar features with gingado and check the dates in R.
+---
+
+Suppose you have daily transaction counts in R. You want to compare March
+and April, but your sample crosses both a leap day and a quarter boundary.
+Use [`get_timefeat`](00_utils.qmd#temporal-features) to add the day of the
+year, month and quarter without changing the rows. The example uses
+synthetic counts, so you can run it offline after setup.
+
+## Choose a Python environment
+
+In R, install [reticulate](https://rstudio.github.io/reticulate/) once with
+`install.packages("reticulate")`. In a terminal, create a Python 3.12
+environment and install the packages used below.
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install "gingado==0.2.9" "pandas==2.3.3"
+```
+
+On Windows, replace `python3.12` with `py -3.12` and replace
+`.venv/bin/python` with `.\.venv\Scripts\python.exe`.
+
+Start a **fresh R session** in the directory containing `.venv`.
+Select Python before the first import.
+If you already have an environment, substitute its interpreter path.
+
+```r
+library(reticulate)
+exe <- if (.Platform$OS.type == "windows") "Scripts/python.exe" else "bin/python"
+python <- file.path(getwd(), ".venv", exe)
+stopifnot(file.exists(python))
+Sys.setenv(RETICULATE_PYTHON = python)
+py_config()$python
+
+pd <- import("pandas", convert = FALSE)
+utils <- import("gingado.utils", convert = FALSE)
+```
+
+Check the path printed by `py_config()`. If it points elsewhere, restart R
+and [select the interpreter](https://rstudio.github.io/reticulate/reference/use_python.html)
+before loading any package that starts Python.
+
+## Keep the date attached to each count
+
+```r
+daily <- data.frame(
+  date = seq(as.Date("2024-02-28"), as.Date("2024-04-01"), by = "day"),
+  transactions = 101:134
+)
+features <- c("day_of_year", "month_of_year", "quarter_of_year")
+```
+
+A date column alone leaves pandas with an ordinary row index.
+`get_timefeat` needs a `DatetimeIndex`. Here each date denotes a calendar
+day, so we pass it as an ISO date in both directions. No local midnight
+has to be converted between time zones.
+
+```r
+stopifnot(
+  inherits(daily$date, "Date"),
+  !anyNA(daily$date),
+  !anyDuplicated(daily$date),
+  !any(features %in% names(daily))
+)
+
+input <- daily
+input$date <- format(daily$date, "%Y-%m-%d")
+frame <- r_to_py(input)$set_index("date")
+frame$index <- pd$to_datetime(frame$index, format = "%Y-%m-%d")
+enriched <- utils$get_timefeat(
+  frame, freq = "D", columns = as.list(features), add_to_df = TRUE
+)
+enriched$index <- enriched$index$strftime("%Y-%m-%d")
+result <- py_to_r(enriched$reset_index())
+result$date <- as.Date(result$date, format = "%Y-%m-%d")
+result[c(1, 2, 3, 33, 34), ]
+```
+
+The checks above protect this example's one-row-per-day assumption and
+prevent duplicate output names. Passing a list keeps even a single feature
+name together. To return just the month, use `columns = list("month_of_year")`
+and `add_to_df = FALSE`.
+
+| Date | Transactions | Day of year | Month | Quarter |
+|:---|---:|---:|---:|---:|
+| 2024-02-28 | 101 | 59 | 2 | 1 |
+| 2024-02-29 | 102 | 60 | 2 | 1 |
+| 2024-03-01 | 103 | 61 | 3 | 1 |
+| 2024-03-31 | 133 | 91 | 3 | 1 |
+| 2024-04-01 | 134 | 92 | 4 | 2 |
+
+## Check all 34 days in R
+
+March starts on day 61 in 2024. The quarter changes on 1 April.
+Compare every row with R's own calendar calculations, including the
+original dates and counts. The checks finish silently on success.
+
+```r
+month <- as.integer(format(daily$date, "%m"))
+stopifnot(
+  identical(names(result), c(names(daily), features)),
+  nrow(result) == nrow(daily),
+  inherits(result$date, "Date"),
+  all(result$date == daily$date),
+  identical(result$transactions, daily$transactions),
+  all(result$day_of_year == as.integer(format(daily$date, "%j"))),
+  all(result$month_of_year == month),
+  all(result$quarter_of_year == (month - 1L) %/% 3L + 1L)
+)
+```

@@ -36,6 +36,8 @@ website:
             file: 01_forecast.qmd
           - text: "Effects of labour reform"
             file: 01_machine_controls.qmd
+          - text: "Calendar features from R"
+            file: 01_calendar_from_r.qmd
       - text: "Reference"
         menu:
           - text: "gingado.augmentation"
